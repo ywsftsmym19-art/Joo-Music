@@ -157,8 +157,8 @@ public class PlaybackService extends Service {
     private void showSpectrum() {
         if (!Settings.canDrawOverlays(this) || spectrumView != null) return;
         spectrumView = new SpectrumView(this);
-        int width = dp(270);
-        int height = dp(66);
+        int width = dp(238);
+        int height = dp(56);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -166,7 +166,7 @@ public class PlaybackService extends Service {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        params.y = dp(84);
+        params.y = dp(88);
         try {
             windowManager.addView(spectrumView, params);
         } catch (RuntimeException error) {

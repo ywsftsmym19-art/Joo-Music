@@ -126,7 +126,7 @@ public class PlaybackService extends Service {
                                                              int samplingRate) { }
 
                 @Override public void onFftDataCapture(Visualizer effect, byte[] fft,
-                                                       int samplingRate, boolean isPlaying) {
+                                                       int samplingRate) {
                     float[] levels = analyzeFft(fft, 36);
                     mainHandler.post(() -> {
                         if (spectrumView != null) spectrumView.setLevels(levels);

@@ -14,7 +14,7 @@ public class SpectrumView extends View {
     private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bars = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private float[] levels = new float[32];
+    private float[] levels = new float[20];
 
     public SpectrumView(Context context) {
         super(context);

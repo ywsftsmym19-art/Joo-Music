@@ -21,20 +21,43 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Gravity;
-import android.view.View;
 import android.view.WindowManager;
+
+import org.json.JSONArray;
+import org.json.JSONException;
 
 public class PlaybackService extends Service {
     public static final String ACTION_PLAY_URI = "com.joomusic.app.PLAY_URI";
-    private static final String ACTION_TOGGLE = "com.joomusic.app.TOGGLE";
+    public static final String ACTION_TOGGLE = "com.joomusic.app.TOGGLE";
+    public static final String ACTION_PAUSE = "com.joomusic.app.PAUSE";
+    public static final String ACTION_RESUME = "com.joomusic.app.RESUME";
+    public static final String ACTION_SEEK = "com.joomusic.app.SEEK";
+    public static final String ACTION_STATE_CHANGED = "com.joomusic.app.STATE_CHANGED";
     private static final String ACTION_STOP = "com.joomusic.app.STOP";
+    private static final String ACTION_NEXT = "com.joomusic.app.NEXT";
+    private static final String ACTION_PREVIOUS = "com.joomusic.app.PREVIOUS";
     public static final String EXTRA_URI = "audio_uri";
     public static final String EXTRA_TITLE = "audio_title";
+    public static final String EXTRA_PLAYING = "playing";
+    public static final String EXTRA_POSITION = "position";
+    public static final String EXTRA_DURATION = "duration";
     private static final String CHANNEL_ID = "joo_music_playback";
     private static final int NOTIFICATION_ID = 41;
+    private static final String PREFS = "joo_music";
+    private static final String KEY_TRACKS = "tracks";
+    private static final String KEY_URI = "current_uri";
+    private static final String KEY_TITLE = "current_title";
+    private static final String KEY_PLAYING = "playing";
     private static final String TAG = "JooMusic";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable progressTicker = new Runnable() {
+        @Override public void run() {
+            if (player == null || !player.isPlaying()) return;
+            publishState(true, false);
+            mainHandler.postDelayed(this, 500);
+        }
+    };
     private MediaPlayer player;
     private Visualizer visualizer;
     private MediaSession mediaSession;
@@ -51,9 +74,11 @@ public class PlaybackService extends Service {
         mediaSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
                 | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         mediaSession.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay() { resumePlayback(); }
+            @Override public void onPlay() { resumeOrLoad(); }
             @Override public void onPause() { pausePlayback(); }
             @Override public void onStop() { stopSelf(); }
+            @Override public void onSkipToNext() { playRelative(1); }
+            @Override public void onSkipToPrevious() { playRelative(-1); }
         });
         mediaSession.setActive(true);
     }
@@ -67,7 +92,21 @@ public class PlaybackService extends Service {
         String action = intent.getAction();
         if (ACTION_TOGGLE.equals(action)) {
             if (player != null && player.isPlaying()) pausePlayback();
-            else resumePlayback();
+            else resumeOrLoad(intent);
+        } else if (ACTION_PAUSE.equals(action)) {
+            pausePlayback();
+        } else if (ACTION_RESUME.equals(action)) {
+            resumeOrLoad(intent);
+        } else if (ACTION_SEEK.equals(action)) {
+            if (player != null) {
+                int target = Math.max(0, intent.getIntExtra(EXTRA_POSITION, 0));
+                player.seekTo(target);
+                publishState(player.isPlaying(), false);
+            }
+        } else if (ACTION_NEXT.equals(action)) {
+            playRelative(1);
+        } else if (ACTION_PREVIOUS.equals(action)) {
+            playRelative(-1);
         } else if (ACTION_STOP.equals(action)) {
             stopSelf();
         } else if (ACTION_PLAY_URI.equals(action)) {
@@ -84,6 +123,8 @@ public class PlaybackService extends Service {
             stopSelf();
             return;
         }
+        saveState(uri, currentTitle, false);
+        publishState(false, false);
         try {
             MediaPlayer next = new MediaPlayer();
             next.setWakeMode(this, android.os.PowerManager.PARTIAL_WAKE_LOCK);
@@ -97,8 +138,17 @@ public class PlaybackService extends Service {
                 showSpectrum();
                 updateMediaSession(true);
                 updateNotification(true);
+                publishState(true, true);
+                mainHandler.removeCallbacks(progressTicker);
+                mainHandler.post(progressTicker);
             });
-            next.setOnCompletionListener(completed -> stopSelf());
+            next.setOnCompletionListener(completed -> {
+                if (!playRelative(1)) {
+                    pausePlayback();
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                    stopSelf();
+                }
+            });
             next.setOnErrorListener((mp, what, extra) -> {
                 Log.e(TAG, "Unable to play selected audio. what=" + what + ", extra=" + extra);
                 stopSelf();
@@ -127,7 +177,7 @@ public class PlaybackService extends Service {
 
                 @Override public void onFftDataCapture(Visualizer effect, byte[] fft,
                                                        int samplingRate) {
-                    float[] levels = analyzeFft(fft, 36);
+                    float[] levels = analyzeFft(fft, 20);
                     mainHandler.post(() -> {
                         if (spectrumView != null) spectrumView.setLevels(levels);
                     });
@@ -157,8 +207,8 @@ public class PlaybackService extends Service {
     private void showSpectrum() {
         if (!Settings.canDrawOverlays(this) || spectrumView != null) return;
         spectrumView = new SpectrumView(this);
-        int width = dp(238);
-        int height = dp(56);
+        int width = dp(142);
+        int height = dp(28);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -166,7 +216,7 @@ public class PlaybackService extends Service {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        params.y = dp(88);
+        params.y = dp(4);
         try {
             windowManager.addView(spectrumView, params);
         } catch (RuntimeException error) {
@@ -188,10 +238,12 @@ public class PlaybackService extends Service {
     private void pausePlayback() {
         if (player != null && player.isPlaying()) {
             player.pause();
+            mainHandler.removeCallbacks(progressTicker);
             if (visualizer != null) visualizer.setEnabled(false);
             hideSpectrum();
             updateMediaSession(false);
             updateNotification(false);
+            publishState(false, true);
         }
     }
 
@@ -203,9 +255,57 @@ public class PlaybackService extends Service {
                 showSpectrum();
                 updateMediaSession(true);
                 updateNotification(true);
+                publishState(true, true);
+                mainHandler.removeCallbacks(progressTicker);
+                mainHandler.post(progressTicker);
             } catch (IllegalStateException error) {
                 Log.e(TAG, "Unable to resume playback.", error);
             }
+        }
+    }
+
+    private void resumeOrLoad() {
+        resumeOrLoad(null);
+    }
+
+    private void resumeOrLoad(Intent intent) {
+        if (player != null) {
+            resumePlayback();
+            return;
+        }
+        String uri = intent == null ? null : intent.getStringExtra(EXTRA_URI);
+        String title = intent == null ? null : intent.getStringExtra(EXTRA_TITLE);
+        if (uri == null) {
+            uri = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URI, null);
+            title = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_TITLE, null);
+        }
+        if (uri != null) {
+            startForegroundCompat(buildNotification(false));
+            playUri(uri, title);
+        }
+    }
+
+    private boolean playRelative(int offset) {
+        try {
+            JSONArray tracks = new JSONArray(getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getString(KEY_TRACKS, "[]"));
+            if (tracks.length() == 0) return false;
+            String currentUri = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URI, null);
+            int current = -1;
+            for (int i = 0; i < tracks.length(); i++) {
+                if (currentUri != null && currentUri.equals(tracks.getJSONArray(i).getString(0))) {
+                    current = i;
+                    break;
+                }
+            }
+            int next = current < 0 ? (offset > 0 ? 0 : tracks.length() - 1)
+                    : (current + offset + tracks.length()) % tracks.length();
+            JSONArray track = tracks.getJSONArray(next);
+            playUri(track.getString(0), track.getString(1));
+            return true;
+        } catch (JSONException error) {
+            Log.e(TAG, "Unable to read the saved playlist.", error);
+            return false;
         }
     }
 
@@ -216,7 +316,8 @@ public class PlaybackService extends Service {
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, "Joo Music")
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, "Joo Music")
                 .build());
-        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_STOP;
+        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_STOP
+                | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS;
         mediaSession.setPlaybackState(new PlaybackState.Builder()
                 .setActions(actions)
                 .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
@@ -249,13 +350,17 @@ public class PlaybackService extends Service {
                 .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOngoing(playing)
+                .addAction(android.R.drawable.ic_media_previous, "السابق",
+                        serviceIntent(ACTION_PREVIOUS, 4))
                 .addAction(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
                         playing ? "إيقاف مؤقت" : "تشغيل", toggleIntent)
+                .addAction(android.R.drawable.ic_media_next, "التالي",
+                        serviceIntent(ACTION_NEXT, 5))
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف", stopIntent);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && mediaSession != null) {
             builder.setStyle(new Notification.MediaStyle()
                     .setMediaSession(mediaSession.getSessionToken())
-                    .setShowActionsInCompactView(0, 1));
+                    .setShowActionsInCompactView(0, 1, 2));
         }
         return builder.build();
     }
@@ -292,6 +397,7 @@ public class PlaybackService extends Service {
     }
 
     private void releasePlayer() {
+        mainHandler.removeCallbacks(progressTicker);
         releaseVisualizer();
         hideSpectrum();
         if (player != null) {
@@ -312,7 +418,18 @@ public class PlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        String uri = player == null ? getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_URI, null) : null;
+        int position = player == null ? 0 : player.getCurrentPosition();
         releasePlayer();
+        if (uri != null) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(KEY_PLAYING, false).apply();
+        } else {
+            saveState(getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URI, null),
+                    currentTitle, false);
+        }
+        publishState(false, false);
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();
@@ -329,5 +446,30 @@ public class PlaybackService extends Service {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void saveState(String uri, String title, boolean playing) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(KEY_URI, uri)
+                .putString(KEY_TITLE, title)
+                .putBoolean(KEY_PLAYING, playing)
+                .apply();
+    }
+
+    private void publishState(boolean playing, boolean persist) {
+        int position = player == null ? 0 : player.getCurrentPosition();
+        int duration = player == null ? 0 : player.getDuration();
+        if (persist) {
+            String uri = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URI, null);
+            saveState(uri, currentTitle, playing);
+        }
+        Intent state = new Intent(ACTION_STATE_CHANGED);
+        state.setPackage(getPackageName());
+        state.putExtra(EXTRA_URI, getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URI, null));
+        state.putExtra(EXTRA_TITLE, currentTitle);
+        state.putExtra(EXTRA_PLAYING, playing);
+        state.putExtra(EXTRA_POSITION, position);
+        state.putExtra(EXTRA_DURATION, duration);
+        sendBroadcast(state);
     }
 }

@@ -126,7 +126,13 @@
       navigator.mediaSession.setActionHandler("previoustrack",()=>select(index<=0?tracks.length-1:index-1,true));
       navigator.mediaSession.setActionHandler("nexttrack",()=>select(index+1,true));
     }
-    if("serviceWorker" in navigator)addEventListener("load",()=>navigator.serviceWorker.register("./sw.js"));
+    if("serviceWorker" in navigator){
+      let refreshing=false;
+      navigator.serviceWorker.addEventListener("controllerchange",()=>{
+        if(!refreshing){refreshing=true;location.reload()}
+      });
+      addEventListener("load",()=>navigator.serviceWorker.register("./sw.js?v=3",{updateViaCache:"none"}).then(registration=>registration.update()));
+    }
   </script>
 </body>
 </html>

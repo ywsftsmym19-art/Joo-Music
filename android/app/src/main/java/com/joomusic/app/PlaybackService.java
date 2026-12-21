@@ -6,6 +6,9 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.PixelFormat;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
@@ -38,6 +41,7 @@ public class PlaybackService extends Service {
     private static final String ACTION_PREVIOUS = "com.joomusic.app.PREVIOUS";
     public static final String EXTRA_URI = "audio_uri";
     public static final String EXTRA_TITLE = "audio_title";
+    public static final String EXTRA_ARTWORK_PATH = "artwork_path";
     public static final String EXTRA_PLAYING = "playing";
     public static final String EXTRA_POSITION = "position";
     public static final String EXTRA_DURATION = "duration";
@@ -47,6 +51,7 @@ public class PlaybackService extends Service {
     private static final String KEY_TRACKS = "tracks";
     private static final String KEY_URI = "current_uri";
     private static final String KEY_TITLE = "current_title";
+    private static final String KEY_ART_PATH = "current_art_path";
     private static final String KEY_PLAYING = "playing";
     private static final String TAG = "JooMusic";
 
@@ -64,10 +69,14 @@ public class PlaybackService extends Service {
     private WindowManager windowManager;
     private SpectrumView spectrumView;
     private String currentTitle = "Joo Music";
+    private String currentArtworkPath;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        currentTitle = prefs.getString(KEY_TITLE, currentTitle);
+        currentArtworkPath = prefs.getString(KEY_ART_PATH, null);
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createNotificationChannel();
         mediaSession = new MediaSession(this, "JooMusic");
@@ -111,19 +120,21 @@ public class PlaybackService extends Service {
             stopSelf();
         } else if (ACTION_PLAY_URI.equals(action)) {
             startForegroundCompat(buildNotification(false));
-            playUri(intent.getStringExtra(EXTRA_URI), intent.getStringExtra(EXTRA_TITLE));
+            playUri(intent.getStringExtra(EXTRA_URI), intent.getStringExtra(EXTRA_TITLE),
+                    intent.getStringExtra(EXTRA_ARTWORK_PATH));
         }
         return START_NOT_STICKY;
     }
 
-    private void playUri(String uri, String title) {
+    private void playUri(String uri, String title, String artworkPath) {
         releasePlayer();
         currentTitle = title == null ? "Joo Music" : title;
+        currentArtworkPath = artworkPath;
         if (uri == null) {
             stopSelf();
             return;
         }
-        saveState(uri, currentTitle, false);
+        saveState(uri, currentTitle, currentArtworkPath, false);
         publishState(false, false);
         try {
             MediaPlayer next = new MediaPlayer();
@@ -275,13 +286,16 @@ public class PlaybackService extends Service {
         }
         String uri = intent == null ? null : intent.getStringExtra(EXTRA_URI);
         String title = intent == null ? null : intent.getStringExtra(EXTRA_TITLE);
+        String artworkPath = intent == null ? null : intent.getStringExtra(EXTRA_ARTWORK_PATH);
         if (uri == null) {
-            uri = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URI, null);
-            title = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_TITLE, null);
+            SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            uri = prefs.getString(KEY_URI, null);
+            title = prefs.getString(KEY_TITLE, null);
+            artworkPath = prefs.getString(KEY_ART_PATH, null);
         }
         if (uri != null) {
             startForegroundCompat(buildNotification(false));
-            playUri(uri, title);
+            playUri(uri, title, artworkPath);
         }
     }
 
@@ -301,7 +315,8 @@ public class PlaybackService extends Service {
             int next = current < 0 ? (offset > 0 ? 0 : tracks.length() - 1)
                     : (current + offset + tracks.length()) % tracks.length();
             JSONArray track = tracks.getJSONArray(next);
-            playUri(track.getString(0), track.getString(1));
+            playUri(track.getString(0), track.getString(1),
+                    track.length() > 2 ? track.optString(2, null) : null);
             return true;
         } catch (JSONException error) {
             Log.e(TAG, "Unable to read the saved playlist.", error);
@@ -311,11 +326,16 @@ public class PlaybackService extends Service {
 
     private void updateMediaSession(boolean playing) {
         if (mediaSession == null) return;
-        mediaSession.setMetadata(new MediaMetadata.Builder()
+        MediaMetadata.Builder metadata = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, "Joo Music")
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, "Joo Music")
-                .build());
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, "Joo Music");
+        Bitmap artwork = loadArtwork(currentArtworkPath);
+        if (artwork != null) {
+            metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, artwork);
+            metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork);
+        }
+        mediaSession.setMetadata(metadata.build());
         long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_STOP
                 | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS;
         mediaSession.setPlaybackState(new PlaybackState.Builder()
@@ -334,7 +354,7 @@ public class PlaybackService extends Service {
     }
 
     private Notification buildNotification(boolean playing) {
-        Intent launch = new Intent(this, MainActivity.class);
+        Intent launch = new Intent(this, MusicActivity.class);
         PendingIntent contentIntent = PendingIntent.getActivity(this, 1, launch,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent toggleIntent = serviceIntent(ACTION_TOGGLE, 2);
@@ -357,6 +377,8 @@ public class PlaybackService extends Service {
                 .addAction(android.R.drawable.ic_media_next, "التالي",
                         serviceIntent(ACTION_NEXT, 5))
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف", stopIntent);
+        Bitmap artwork = loadArtwork(currentArtworkPath);
+        if (artwork != null) builder.setLargeIcon(artwork);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && mediaSession != null) {
             builder.setStyle(new Notification.MediaStyle()
                     .setMediaSession(mediaSession.getSessionToken())
@@ -426,8 +448,9 @@ public class PlaybackService extends Service {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                     .putBoolean(KEY_PLAYING, false).apply();
         } else {
-            saveState(getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URI, null),
-                    currentTitle, false);
+            SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            saveState(prefs.getString(KEY_URI, null), currentTitle,
+                    prefs.getString(KEY_ART_PATH, null), false);
         }
         publishState(false, false);
         if (mediaSession != null) {
@@ -448,10 +471,11 @@ public class PlaybackService extends Service {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private void saveState(String uri, String title, boolean playing) {
+    private void saveState(String uri, String title, String artworkPath, boolean playing) {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putString(KEY_URI, uri)
                 .putString(KEY_TITLE, title)
+                .putString(KEY_ART_PATH, artworkPath)
                 .putBoolean(KEY_PLAYING, playing)
                 .apply();
     }
@@ -461,15 +485,23 @@ public class PlaybackService extends Service {
         int duration = player == null ? 0 : player.getDuration();
         if (persist) {
             String uri = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URI, null);
-            saveState(uri, currentTitle, playing);
+            saveState(uri, currentTitle, currentArtworkPath, playing);
         }
         Intent state = new Intent(ACTION_STATE_CHANGED);
         state.setPackage(getPackageName());
         state.putExtra(EXTRA_URI, getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_URI, null));
         state.putExtra(EXTRA_TITLE, currentTitle);
+        state.putExtra(EXTRA_ARTWORK_PATH, currentArtworkPath);
         state.putExtra(EXTRA_PLAYING, playing);
         state.putExtra(EXTRA_POSITION, position);
         state.putExtra(EXTRA_DURATION, duration);
         sendBroadcast(state);
+    }
+
+    private Bitmap loadArtwork(String path) {
+        if (path == null) return null;
+        Bitmap bitmap = BitmapFactory.decodeFile(path);
+        if (bitmap == null) Log.w(TAG, "Saved album artwork could not be decoded: " + path);
+        return bitmap;
     }
 }

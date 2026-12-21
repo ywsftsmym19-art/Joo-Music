@@ -11,9 +11,12 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -24,6 +27,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -33,6 +37,9 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONException;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 
 public class MusicActivity extends Activity {
@@ -47,13 +54,16 @@ public class MusicActivity extends Activity {
     private static final String KEY_TRACKS = "tracks";
     private static final String KEY_URI = "current_uri";
     private static final String KEY_TITLE = "current_title";
+    private static final String KEY_ART_PATH = "current_art_path";
     private static final String KEY_PLAYING = "playing";
+    private static final int ARTWORK_SIZE = 512;
 
     private final ArrayList<Track> tracks = new ArrayList<>();
     private final BroadcastReceiver playerReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             currentUri = intent.getStringExtra(PlaybackService.EXTRA_URI);
             currentTitle = intent.getStringExtra(PlaybackService.EXTRA_TITLE);
+            currentArtworkPath = intent.getStringExtra(PlaybackService.EXTRA_ARTWORK_PATH);
             playing = intent.getBooleanExtra(PlaybackService.EXTRA_PLAYING, false);
             duration = intent.getIntExtra(PlaybackService.EXTRA_DURATION, 0);
             position = intent.getIntExtra(PlaybackService.EXTRA_POSITION, 0);
@@ -66,10 +76,12 @@ public class MusicActivity extends Activity {
     private FrameLayout content;
     private LinearLayout playlist;
     private LinearLayout miniDock;
+    private FrameLayout playlistCover;
     private TextView miniTitle;
     private TextView miniSubtitle;
     private TextView miniPlay;
-    private TextView miniArt;
+    private FrameLayout miniArt;
+    private FrameLayout fullArt;
     private View miniProgress;
     private TextView fullTitle;
     private TextView fullPlay;
@@ -78,6 +90,7 @@ public class MusicActivity extends Activity {
     private TextView fullDuration;
     private String currentUri;
     private String currentTitle;
+    private String currentArtworkPath;
     private boolean playing;
     private boolean receiverRegistered;
     private boolean pickingAfterOverlayGrant;
@@ -94,6 +107,7 @@ public class MusicActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         currentUri = prefs.getString(KEY_URI, null);
         currentTitle = prefs.getString(KEY_TITLE, null);
+        currentArtworkPath = prefs.getString(KEY_ART_PATH, null);
         playing = prefs.getBoolean(KEY_PLAYING, false);
         restoreTracks(prefs.getString(KEY_TRACKS, "[]"));
         buildRoot();
@@ -123,6 +137,7 @@ public class MusicActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         currentUri = prefs.getString(KEY_URI, currentUri);
         currentTitle = prefs.getString(KEY_TITLE, currentTitle);
+        currentArtworkPath = prefs.getString(KEY_ART_PATH, currentArtworkPath);
         playing = prefs.getBoolean(KEY_PLAYING, false);
         updateMiniPlayer();
         updateRows();
@@ -165,9 +180,7 @@ public class MusicActivity extends Activity {
             if (currentUri != null) showFullPlayer();
         });
 
-        miniArt = text("♫", 22, GREEN, true);
-        miniArt.setGravity(Gravity.CENTER);
-        miniArt.setBackground(roundBackground(0xff184b2b, dp(5)));
+        miniArt = artworkView(null, 0xff236b45, dp(42));
         mini.addView(miniArt, new LinearLayout.LayoutParams(dp(42), dp(42)));
 
         LinearLayout labels = new LinearLayout(this);
@@ -227,10 +240,8 @@ public class MusicActivity extends Activity {
         cardParams.topMargin = dp(24);
         page.addView(playlistCard, cardParams);
 
-        TextView cover = text("♫", 39, WHITE, true);
-        cover.setGravity(Gravity.CENTER);
-        cover.setBackground(gradientBackground(0xff1ed760, 0xff125b37, dp(5)));
-        playlistCard.addView(cover, new LinearLayout.LayoutParams(dp(92), dp(92)));
+        playlistCover = artworkView(selectedArtworkPath(), currentColor(), dp(92));
+        playlistCard.addView(playlistCover, new LinearLayout.LayoutParams(dp(92), dp(92)));
 
         LinearLayout cardLabels = new LinearLayout(this);
         cardLabels.setOrientation(LinearLayout.VERTICAL);
@@ -294,12 +305,10 @@ public class MusicActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(7), dp(6), dp(8), dp(6));
-            row.setBackground(roundBackground(BLACK, dp(7)));
+            row.setBackground(roundBackground(index == currentIndex() ? 0xff1e2a22 : BLACK, dp(7)));
             row.setOnClickListener(view -> startTrack(index));
 
-            TextView art = text("♫", 22, WHITE, true);
-            art.setGravity(Gravity.CENTER);
-            art.setBackground(gradientBackground(track.color, darken(track.color), dp(4)));
+            FrameLayout art = artworkView(track.artworkPath, track.color, dp(52));
             row.addView(art, new LinearLayout.LayoutParams(dp(52), dp(52)));
 
             LinearLayout labels = new LinearLayout(this);
@@ -349,14 +358,12 @@ public class MusicActivity extends Activity {
         top.addView(menu, new LinearLayout.LayoutParams(dp(34), dp(42)));
         page.addView(top);
 
-        TextView albumArt = text("♫", 96, WHITE, true);
-        albumArt.setGravity(Gravity.CENTER);
-        albumArt.setBackground(gradientBackground(currentColor(), darken(currentColor()), dp(4)));
+        fullArt = artworkView(selectedArtworkPath(), currentColor(), -1);
         LinearLayout.LayoutParams artParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1);
         artParams.topMargin = dp(24);
         artParams.bottomMargin = dp(24);
-        page.addView(albumArt, artParams);
+        page.addView(fullArt, artParams);
 
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -445,8 +452,9 @@ public class MusicActivity extends Activity {
         miniSubtitle.setText(playing ? "يتم التشغيل الآن" : "قائمة التشغيل");
         miniPlay.setText(playing ? "Ⅱ" : "▶");
         miniPlay.setTextColor(WHITE);
-        miniArt.setTextColor(currentColor());
-        miniArt.setBackground(roundBackground(darken(currentColor()), dp(5)));
+        setArtwork(miniArt, selectedArtworkPath(), currentColor());
+        if (playlistCover != null) setArtwork(playlistCover, selectedArtworkPath(), currentColor());
+        if (fullArt != null) setArtwork(fullArt, selectedArtworkPath(), currentColor());
         miniDock.setVisibility(hasTrack ? View.VISIBLE : View.GONE);
         int width = duration > 0 ? Math.max(0, Math.min(1000, position * 1000 / duration)) : 0;
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) miniProgress.getLayoutParams();
@@ -475,7 +483,21 @@ public class MusicActivity extends Activity {
     }
 
     private void updateRows() {
-        if (playlist != null) rebuildRows();
+        if (playlist == null) return;
+        int selected = currentIndex();
+        for (int i = 0; i < playlist.getChildCount(); i++) {
+            View child = playlist.getChildAt(i);
+            if (!(child instanceof LinearLayout)) continue;
+            boolean isSelected = i == selected;
+            child.setBackground(roundBackground(isSelected ? 0xff1e2a22 : BLACK, dp(7)));
+            if (child instanceof LinearLayout && ((LinearLayout) child).getChildCount() > 2) {
+                View control = ((LinearLayout) child).getChildAt(2);
+                if (control instanceof TextView) {
+                    ((TextView) control).setText(isSelected && playing ? "Ⅱ" : "▶");
+                    ((TextView) control).setTextColor(isSelected ? GREEN : 0xffb3b3b3);
+                }
+            }
+        }
     }
 
     private void togglePlayback() {
@@ -491,6 +513,7 @@ public class MusicActivity extends Activity {
             intent.setAction(PlaybackService.ACTION_RESUME);
             intent.putExtra(PlaybackService.EXTRA_URI, currentUri);
             intent.putExtra(PlaybackService.EXTRA_TITLE, currentTitle);
+            intent.putExtra(PlaybackService.EXTRA_ARTWORK_PATH, currentArtworkPath);
         }
         startService(intent);
     }
@@ -500,6 +523,7 @@ public class MusicActivity extends Activity {
         Track track = tracks.get(index);
         currentUri = track.uri;
         currentTitle = track.title;
+        currentArtworkPath = track.artworkPath;
         position = 0;
         duration = 0;
         saveCurrentState(false);
@@ -510,6 +534,7 @@ public class MusicActivity extends Activity {
         intent.setAction(PlaybackService.ACTION_PLAY_URI);
         intent.putExtra(PlaybackService.EXTRA_URI, track.uri);
         intent.putExtra(PlaybackService.EXTRA_TITLE, track.title);
+        intent.putExtra(PlaybackService.EXTRA_ARTWORK_PATH, track.artworkPath);
         startService(intent);
     }
 
@@ -606,7 +631,8 @@ public class MusicActivity extends Activity {
 
     private void addTrack(Uri uri) {
         for (Track track : tracks) if (track.uri.equals(uri.toString())) return;
-        tracks.add(new Track(uri.toString(), displayName(uri), colorFor(tracks.size())));
+        tracks.add(new Track(uri.toString(), displayName(uri), colorFor(tracks.size()),
+                saveArtwork(uri)));
         saveTracks();
         showHome();
         updateMiniPlayer();
@@ -632,7 +658,8 @@ public class MusicActivity extends Activity {
             JSONArray array = new JSONArray(value);
             for (int i = 0; i < array.length(); i++) {
                 JSONArray item = array.getJSONArray(i);
-                tracks.add(new Track(item.getString(0), item.getString(1), colorFor(i)));
+                String artworkPath = item.length() > 2 ? item.optString(2, null) : null;
+                tracks.add(new Track(item.getString(0), item.getString(1), colorFor(i), artworkPath));
             }
         } catch (JSONException error) {
             tracks.clear();
@@ -645,6 +672,7 @@ public class MusicActivity extends Activity {
             JSONArray item = new JSONArray();
             item.put(track.uri);
             item.put(track.title);
+            item.put(track.artworkPath);
             array.put(item);
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
@@ -655,6 +683,7 @@ public class MusicActivity extends Activity {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putString(KEY_URI, currentUri)
                 .putString(KEY_TITLE, currentTitle)
+                .putString(KEY_ART_PATH, currentArtworkPath)
                 .putBoolean(KEY_PLAYING, isPlaying)
                 .apply();
     }
@@ -693,6 +722,105 @@ public class MusicActivity extends Activity {
         return colorFor(index < 0 ? 0 : index);
     }
 
+    private String selectedArtworkPath() {
+        int index = currentIndex();
+        return index < 0 ? currentArtworkPath : tracks.get(index).artworkPath;
+    }
+
+    private String saveArtwork(Uri uri) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(this, uri);
+            byte[] embeddedPicture = retriever.getEmbeddedPicture();
+            if (embeddedPicture == null || embeddedPicture.length == 0) return null;
+
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(embeddedPicture, 0, embeddedPicture.length, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, ARTWORK_SIZE);
+            Bitmap bitmap = BitmapFactory.decodeByteArray(embeddedPicture, 0,
+                    embeddedPicture.length, options);
+            if (bitmap == null) return null;
+
+            File artworkDirectory = new File(getFilesDir(), "album-art");
+            if (!artworkDirectory.exists() && !artworkDirectory.mkdirs()) {
+                bitmap.recycle();
+                return null;
+            }
+            File artworkFile = new File(artworkDirectory,
+                    Integer.toHexString(uri.toString().hashCode()) + ".jpg");
+            try (FileOutputStream output = new FileOutputStream(artworkFile)) {
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output);
+                output.flush();
+            } catch (IOException error) {
+                android.util.Log.w("JooMusic", "Couldn't save embedded album art.", error);
+                bitmap.recycle();
+                return null;
+            }
+            bitmap.recycle();
+            return artworkFile.getAbsolutePath();
+        } catch (RuntimeException error) {
+            android.util.Log.w("JooMusic", "Couldn't read embedded album art.", error);
+            return null;
+        } finally {
+            try {
+                retriever.release();
+            } catch (RuntimeException error) {
+                android.util.Log.w("JooMusic", "Couldn't release metadata reader.", error);
+            }
+        }
+    }
+
+    private int sampleSize(int width, int height, int requestedSize) {
+        int sample = 1;
+        while (width / sample > requestedSize * 2 || height / sample > requestedSize * 2) {
+            sample *= 2;
+        }
+        return sample;
+    }
+
+    private FrameLayout artworkView(String path, int fallbackColor, int size) {
+        FrameLayout frame = new FrameLayout(this);
+        if (size > 0) {
+            frame.setLayoutParams(new LinearLayout.LayoutParams(size, size));
+        }
+        TextView fallback = text("♫", size > 0 && size <= dp(52) ? 22 : 64, WHITE, true);
+        fallback.setGravity(Gravity.CENTER);
+        fallback.setBackground(gradientBackground(fallbackColor, darken(fallbackColor), dp(5)));
+        frame.addView(fallback, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        ImageView image = new ImageView(this);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setVisibility(View.GONE);
+        frame.addView(image, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setArtwork(frame, path, fallbackColor);
+        return frame;
+    }
+
+    private void setArtwork(FrameLayout frame, String path, int fallbackColor) {
+        if (frame == null || frame.getChildCount() < 2) return;
+        TextView fallback = (TextView) frame.getChildAt(0);
+        ImageView image = (ImageView) frame.getChildAt(1);
+        String artworkKey = (path == null ? "" : path) + "#" + fallbackColor;
+        if (artworkKey.equals(image.getTag())) return;
+        image.setTag(artworkKey);
+        fallback.setBackground(gradientBackground(fallbackColor, darken(fallbackColor), dp(5)));
+        Bitmap bitmap = path == null ? null : BitmapFactory.decodeFile(path);
+        if (bitmap == null) {
+            image.setImageDrawable(null);
+            image.setVisibility(View.GONE);
+            fallback.setVisibility(View.VISIBLE);
+        } else {
+            image.setImageBitmap(bitmap);
+            image.setVisibility(View.VISIBLE);
+            fallback.setVisibility(View.GONE);
+        }
+    }
+
     private int darken(int color) {
         return Color.rgb((int) (Color.red(color) * .55f),
                 (int) (Color.green(color) * .55f), (int) (Color.blue(color) * .55f));
@@ -711,11 +839,13 @@ public class MusicActivity extends Activity {
         final String uri;
         final String title;
         final int color;
+        final String artworkPath;
 
-        Track(String uri, String title, int color) {
+        Track(String uri, String title, int color, String artworkPath) {
             this.uri = uri;
             this.title = title;
             this.color = color;
+            this.artworkPath = artworkPath;
         }
     }
 }

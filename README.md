@@ -7,6 +7,10 @@ background media service, and shows a green live spectrum over other apps. The
 overlay and playback service stop when the app is dismissed from Android's
 recent-apps screen.
 
+Embedded album artwork is extracted from selected audio files and shown in the
+playlist, mini-player, full player, and media notification. Files without
+embedded artwork use the built-in cover fallback.
+
 On first use, Android asks for permission to display the spectrum over other
 apps, analyze the app's playback audio, and show media controls in notifications.
 The app does not save or upload audio.

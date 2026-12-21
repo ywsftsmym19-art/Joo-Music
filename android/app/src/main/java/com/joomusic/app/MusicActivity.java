@@ -768,7 +768,7 @@ public class MusicActivity extends Activity {
         } finally {
             try {
                 retriever.release();
-            } catch (RuntimeException error) {
+            } catch (IOException | RuntimeException error) {
                 android.util.Log.w("JooMusic", "Couldn't release metadata reader.", error);
             }
         }
